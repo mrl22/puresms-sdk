@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.2.0] - 2026-11-04
+
+### Added
+
+- Mutable `sandbox` property for single and batch sending: `0`/`false` keeps original recipients, `1`/`true` selects simulated delivery, `2` selects failure, and `3` selects delivery with a reply.
+- Immediate sandbox assignment validation that preserves the previous mode on invalid input, while retaining original recipient validation and normal API responses and errors.
+
 ## [1.1.0] - 2026-07-28
 
 ### Added

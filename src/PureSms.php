@@ -14,11 +14,21 @@ use RuntimeException;
 /**
  * A synchronous client for the PureSMS REST API.
  *
+ * @property int|bool $sandbox Simulator mode: 0/false disables, 1/true delivers,
+ *                            2 fails, and 3 replies. Reads return an integer.
+ *
  * @see https://the.divergent.guide/puresms/developers/
  */
 final class PureSms
 {
     private const DEFAULT_BASE_URL = 'https://connect-api.divergent.cloud';
+
+    /** @var array<int, string> */
+    private const SANDBOX_RECIPIENTS = [
+        1 => '+447700900001',
+        2 => '+447700900002',
+        3 => '+447700900003',
+    ];
 
     /** @var list<string> */
     private const SINGLE_SEND_OPTIONS = [
@@ -54,6 +64,8 @@ final class PureSms
 
     private int $timeout;
 
+    private int $sandboxMode = 0;
+
     /**
      * @param string      $apiKey        A PureSMS workspace API key.
      * @param string|null $defaultSender Sender to use when a send call omits one.
@@ -85,6 +97,40 @@ final class PureSms
     }
 
     /**
+     * Read the current sandbox mode, with booleans normalised to 0 or 1.
+     */
+    public function __get(string $name): int
+    {
+        if ($name !== 'sandbox') {
+            throw new InvalidArgumentException(sprintf('Unknown property %s.', $name));
+        }
+
+        return $this->sandboxMode;
+    }
+
+    /**
+     * Change sandbox mode for subsequent sends. Invalid assignments preserve
+     * the previous mode and throw immediately, without scalar coercion.
+     */
+    public function __set(string $name, mixed $value): void
+    {
+        if ($name !== 'sandbox') {
+            throw new InvalidArgumentException(sprintf('Unknown property %s.', $name));
+        }
+
+        if (!in_array($value, [0, 1, 2, 3, false, true], true)) {
+            throw new InvalidArgumentException('sandbox must be 0, 1, 2, 3, false, or true.');
+        }
+
+        $this->sandboxMode = (int) $value;
+    }
+
+    public function __isset(string $name): bool
+    {
+        return $name === 'sandbox';
+    }
+
+    /**
      * Send one SMS message.
      *
      * Supported options are `sendAtUtc` (DateTimeInterface), `clientReference`
@@ -101,7 +147,7 @@ final class PureSms
 
         $payload = [
             'sender' => $this->resolveSender($sender),
-            'recipient' => self::requireNonEmptyString($recipient, 'Recipient'),
+            'recipient' => $this->resolveRecipient(self::requireNonEmptyString($recipient, 'Recipient')),
             'content' => self::requireNonEmptyString($content, 'Content'),
         ];
 
@@ -179,7 +225,10 @@ final class PureSms
 
             $normalisedMessage = [
                 'sender' => $this->resolveSender($messageSender),
-                'recipient' => self::requireStringOption($message['recipient'], sprintf('recipient for message at index %s', (string) $index)),
+                'recipient' => $this->resolveRecipient(self::requireStringOption(
+                    $message['recipient'],
+                    sprintf('recipient for message at index %s', (string) $index)
+                )),
                 'content' => self::requireStringOption($message['content'], sprintf('content for message at index %s', (string) $index)),
             ];
 
@@ -403,6 +452,11 @@ final class PureSms
                 throw new InvalidArgumentException(sprintf('%s contains unsupported option %s.', $name, (string) $option));
             }
         }
+    }
+
+    private function resolveRecipient(string $recipient): string
+    {
+        return self::SANDBOX_RECIPIENTS[$this->sandboxMode] ?? $recipient;
     }
 
     private function resolveSender(?string $sender): string

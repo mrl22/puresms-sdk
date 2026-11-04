@@ -7,6 +7,7 @@ namespace PureSms\Tests;
 use DateTimeImmutable;
 use DateTimeZone;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PureSms\PureSms;
 use RuntimeException;
@@ -84,6 +85,7 @@ final class FixtureServerTest extends TestCase
     public function testItSendsASingleSmsWithNormalisedOptions(): void
     {
         $client = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl);
+        self::assertSame(0, $client->sandbox);
         $response = $client->send(
             '+447700900123',
             'Hello from PHP',
@@ -160,6 +162,7 @@ final class FixtureServerTest extends TestCase
     public function testItCancelsScheduledMessagesAndBatches(): void
     {
         $client = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl);
+        $client->sandbox = 3;
 
         self::assertTrue($client->cancelScheduledSms(123));
         self::assertSame('/sms/send/123', $this->lastRequest()['path']);
@@ -174,9 +177,172 @@ final class FixtureServerTest extends TestCase
         self::assertSame('DELETE', $this->lastRequest()['method']);
     }
 
+    #[DataProvider('sandboxModes')]
+    public function testItAppliesSandboxModeToSingleAndBatchRecipients(int|bool $mode, ?string $simulator): void
+    {
+        $client = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl);
+        $client->sandbox = $mode;
+        self::assertSame((int) $mode, $client->sandbox);
+        self::assertTrue(isset($client->sandbox));
+
+        $response = $client->send('+447700900123', 'Single message', 'OtherSender', ['clientReference' => 'single']);
+        self::assertSame(['id' => '123', 'countryCode' => 'GB'], $response);
+        $request = $this->lastRequest();
+        self::assertSame('/sms/send', $request['path']);
+        self::assertSame('test-api-key', $request['headers']['x-api-key']);
+        self::assertSame([
+            'sender' => 'OtherSender',
+            'recipient' => $simulator ?? '+447700900123',
+            'content' => 'Single message',
+            'clientReference' => 'single',
+        ], $request['json']);
+
+        $messages = [
+            ['recipient' => '+447700900123', 'content' => 'First message', 'clientReference' => 'first'],
+            ['recipient' => '+447700900124', 'content' => 'Second message', 'sender' => 'OtherSender', 'unicode' => 'Strip'],
+        ];
+        $originalMessages = $messages;
+        $response = $client->sendBatch($messages, ['enableLinkShortening' => false]);
+        self::assertSame('456', $response['batchId']);
+        self::assertSame([['index' => 1, 'error' => 'example validation error']], $response['errors']);
+        self::assertSame($originalMessages, $messages);
+        $request = $this->lastRequest();
+        self::assertSame('/sms/send/bulk', $request['path']);
+        self::assertSame([
+            'messages' => [
+                [
+                    'sender' => 'DefaultSender',
+                    'recipient' => $simulator ?? '+447700900123',
+                    'content' => 'First message',
+                    'clientReference' => 'first',
+                ],
+                [
+                    'sender' => 'OtherSender',
+                    'recipient' => $simulator ?? '+447700900124',
+                    'content' => 'Second message',
+                    'unicode' => 'Strip',
+                ],
+            ],
+            'enableLinkShortening' => false,
+        ], $request['json']);
+    }
+
+    public static function sandboxModes(): iterable
+    {
+        yield 'disabled' => [0, null];
+        yield 'false disables' => [false, null];
+        yield 'delivers' => [1, '+447700900001'];
+        yield 'true delivers' => [true, '+447700900001'];
+        yield 'fails' => [2, '+447700900002'];
+        yield 'replies' => [3, '+447700900003'];
+    }
+
+    public function testItCanChangeSandboxModeBetweenCalls(): void
+    {
+        $client = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl);
+        $options = ['sendAtUtc' => new DateTimeImmutable('2026-11-05T12:00:00Z')];
+
+        foreach (self::sandboxModes() as [$mode, $simulator]) {
+            $client->sandbox = $mode;
+            $client->send('+447700900123', 'Scheduled message', null, $options);
+            self::assertSame($simulator ?? '+447700900123', $this->lastRequest()['json']['recipient']);
+            self::assertSame('2026-11-05T12:00:00Z', $this->lastRequest()['json']['sendAtUtc']);
+            $client->sendBatch([['recipient' => '+447700900124', 'content' => 'Batch message']]);
+            self::assertSame($simulator ?? '+447700900124', $this->lastRequest()['json']['messages'][0]['recipient']);
+        }
+
+        $client->sandbox = false;
+        $client->send('+447700900125', 'Normal sending restored');
+        self::assertSame('+447700900125', $this->lastRequest()['json']['recipient']);
+    }
+
+    #[DataProvider('invalidSandboxModes')]
+    public function testItRejectsInvalidSandboxAssignmentsAndPreservesThePreviousMode(mixed $mode): void
+    {
+        $client = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl);
+        $client->sandbox = 2;
+
+        try {
+            $client->sandbox = $mode;
+            self::fail('Expected invalid sandbox assignment to throw immediately.');
+        } catch (InvalidArgumentException $exception) {
+            self::assertStringContainsString('sandbox must be', $exception->getMessage());
+        }
+
+        self::assertSame(2, $client->sandbox);
+        self::assertSame('', file_get_contents(self::$logPath));
+        $client->send('+447700900123', 'Previous mode retained');
+        self::assertSame('+447700900002', $this->lastRequest()['json']['recipient']);
+    }
+
+    public static function invalidSandboxModes(): iterable
+    {
+        yield 'negative integer' => [-1];
+        yield 'unknown mode' => [4];
+        yield 'numeric string' => ['1'];
+        yield 'zero string' => ['0'];
+        yield 'boolean string' => ['false'];
+        yield 'empty string' => [''];
+        yield 'float' => [1.0];
+        yield 'zero float' => [0.0];
+        yield 'null' => [null];
+        yield 'array' => [[]];
+        yield 'object' => [new \stdClass()];
+    }
+
+    public function testSandboxStillRequiresValidOriginalRecipientsBeforeMakingARequest(): void
+    {
+        $client = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl);
+
+        foreach ([1, 2, 3] as $mode) {
+            $client->sandbox = $mode;
+            $operations = [
+                fn () => $client->send('', 'Missing recipient'),
+                fn () => $client->send('   ', 'Blank recipient'),
+                fn () => $client->sendBatch([['content' => 'Missing recipient']]),
+                fn () => $client->sendBatch([['recipient' => '', 'content' => 'Empty recipient']]),
+                fn () => $client->sendBatch([['recipient' => null, 'content' => 'Invalid recipient']]),
+                fn () => $client->sendBatch([
+                    ['recipient' => '+447700900123', 'content' => 'Valid first message'],
+                    ['recipient' => 123, 'content' => 'Invalid later recipient'],
+                ]),
+            ];
+
+            foreach ($operations as $operation) {
+                try {
+                    $operation();
+                    self::fail('Expected original recipient validation to fail in sandbox mode.');
+                } catch (InvalidArgumentException $exception) {
+                    self::assertStringContainsString('recipient', strtolower($exception->getMessage()));
+                }
+            }
+        }
+
+        self::assertSame('', file_get_contents(self::$logPath));
+    }
+
+    public function testItRejectsUnknownProperties(): void
+    {
+        $client = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl);
+        self::assertFalse(isset($client->sandBox));
+
+        try {
+            $client->sandBox = 1;
+            self::fail('Expected an unknown property assignment error.');
+        } catch (InvalidArgumentException $exception) {
+            self::assertStringContainsString('Unknown property', $exception->getMessage());
+        }
+
+        self::assertSame(0, $client->sandbox);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Unknown property');
+        $client->sandBox;
+    }
+
     public function testItThrowsForInvalidJsonAndHttpFailures(): void
     {
         $invalidJsonClient = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl . '/invalid-json');
+        $invalidJsonClient->sandbox = 2;
         try {
             $invalidJsonClient->send('+447700900123', 'Hello');
             self::fail('Expected invalid JSON failure.');
@@ -185,6 +351,7 @@ final class FixtureServerTest extends TestCase
         }
 
         $httpFailureClient = new PureSms('test-api-key', 'DefaultSender', self::$baseUrl . '/error');
+        $httpFailureClient->sandbox = 2;
         try {
             $httpFailureClient->send('+447700900123', 'Hello');
             self::fail('Expected HTTP failure.');

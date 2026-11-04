@@ -39,7 +39,7 @@ $sms = new PureSms('your-api-key', 'YourSender');
 
 Keep the file under your application’s normal source control and replace it deliberately when upgrading; do not download PHP source at runtime. PHP 8.1+ and `ext-curl` are still required.
 
-Create a PureSMS workspace, sender, and API key in the PureSMS dashboard before sending messages. Test mode currently has provider-specific restrictions; consult the [official developer documentation](https://the.divergent.guide/puresms/developers/).
+Create a PureSMS workspace and API key in the PureSMS dashboard before sending messages. Normal sending requires a provider-approved sender; the [Phone Simulator](https://the.divergent.guide/connect/sms/phone-simulator/) accepts any sender and works before your workspace goes live.
 
 ## Quick start
 
@@ -127,6 +127,36 @@ var_dump($result['batchId'], $result['messageCount'], $result['errors']);
 ```
 
 See [the API reference](docs/API.md) for all option keys, response shapes, and endpoint mappings.
+
+## Sandbox / phone simulator
+
+Set `$sms->sandbox` to replace outgoing recipients with a PureSMS simulator number:
+
+| Value | Behaviour | Outgoing recipient |
+| --- | --- | --- |
+| `0` or `false` (default) | Normal sending | Original recipient |
+| `1` or `true` | Simulated delivery | `+447700900001` |
+| `2` | Simulated failure | `+447700900002` |
+| `3` | Simulated delivery and reply | `+447700900003` |
+
+```php
+$sms->sandbox = true; // Equivalent to 1: delivers
+$sms->send('+447700900123', 'Delivery test');
+
+$sms->sandbox = 2;
+$sms->send('+447700900123', 'Failure test');
+
+$sms->sandbox = 3;
+$sms->send('+447700900123', 'Reply test');
+
+$sms->sandbox = false; // Equivalent to 0: resume normal sending
+```
+
+You can change the mode at any time. Each subsequent `send()` or `sendBatch()` uses the current setting; every recipient in a batch is replaced with the same selected simulator number. Original recipients must still be non-empty strings, and other input validation remains in effect. Already submitted messages, including scheduled messages, keep their submitted destinations. Cancellation methods continue to use the supplied message or batch ID in every mode.
+
+Only the integers `0`–`3` and booleans are accepted. Invalid assignments (including strings such as `'1'`) immediately throw `InvalidArgumentException` and preserve the previous mode. Reading `$sms->sandbox` returns the normalised integer `0`–`3`.
+
+These are real API requests using your API key, sender, content, and options. Simulator messages are free and produce provider delivery receipts, replies, and webhooks. Mode `2` reports a delivery failure asynchronously; it does not make `send()` throw just because that mode is selected. Transport and API errors still throw normally. See the [provider's simulator guide](https://the.divergent.guide/connect/sms/phone-simulator/) for timing and reply behaviour.
 
 ## Cancelling scheduled sends
 

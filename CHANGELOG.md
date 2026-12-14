@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- PHP 8.6 GitHub Actions workflow and README status badge.
+
 ## [1.2.0] - 2026-11-04
 
 ### Added
